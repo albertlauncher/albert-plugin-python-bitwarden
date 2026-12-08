@@ -14,7 +14,7 @@ md_description = "'rbw' wrapper extension"
 md_license = "MIT"
 md_url = "https://github.com/albertlauncher/albert-plugin-python-bitwarden"
 md_readme_url = "https://github.com/albertlauncher/albert-plugin-python-bitwarden/blob/main/README.md"
-md_authors = ["@ovitor", "@davroid", "@ManuelSchneid3r"]
+md_authors = ["@ovitor", "@davroid", "@ManuelSchneid3r", "@bergercookie"]
 md_bin_dependencies = ["rbw"]
 md_maintainers = ["@poettig"]
 
@@ -88,7 +88,26 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                 )
             )
 
-        for p in self._filter_items(ctx.query):
+        try:
+            entries = self._filter_items(ctx.query)
+        except (CalledProcessError, OSError) as err:
+            detail = getattr(err, "stderr", None) or str(err)
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", "replace")
+            warning(f"Could not read Bitwarden entries: {' '.join(detail.split())}")
+            results.append(
+                StandardItem(
+                    id="bitwarden-error",
+                    text="Could not read Bitwarden entries",
+                    subtext="Is the vault locked? See the Albert log for details",
+                    icon_factory=self.makeIcon,
+                    actions=[],
+                )
+            )
+            yield results
+            return
+
+        for p in entries:
             results.append(
                 StandardItem(
                     id=p["id"],
@@ -112,6 +131,11 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                             callable=lambda username=p["user"]: setClipboardText(
                                 text=username
                             ),
+                        ),
+                        Action(
+                            id="copy-name",
+                            text="Copy entry name to clipboard",
+                            callable=lambda name=p["path"]: setClipboardText(text=name),
                         ),
                         Action(
                             id="edit",
