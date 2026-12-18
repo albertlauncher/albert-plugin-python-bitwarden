@@ -41,8 +41,9 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         PluginInstance.__init__(self)
         GeneratorQueryHandler.__init__(self)
 
-        # rbw id -> list of (label, selector). Only the location of each field is cached,
-        # never its value: values are read from rbw again when copied.
+        # rbw id -> (has_totp, list of (label, selector)). Only whether a TOTP secret
+        # exists and the location of each field are cached, never a value: values are
+        # read from rbw again when copied.
         self._field_cache = {}
 
         self.cache_timeout = (
@@ -112,25 +113,34 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             yield results
 
     def _make_item(self, p):
+        has_totp, fields = self._get_fields(p["id"])
+
         actions = [
             Action(
                 id="copy",
                 text="Copy password to clipboard",
                 callable=lambda item=p: self._password_to_clipboard(item),
             ),
-            Action(
-                id="copy-auth",
-                text="Copy auth code to clipboard",
-                callable=lambda item=p: self._code_to_clipboard(item),
-            ),
+        ]
+
+        if has_totp:
+            actions.append(
+                Action(
+                    id="copy-auth",
+                    text="Copy auth code to clipboard",
+                    callable=lambda item=p: self._code_to_clipboard(item),
+                )
+            )
+
+        actions.append(
             Action(
                 id="copy-username",
                 text="Copy username to clipboard",
                 callable=lambda username=p["user"]: setClipboardText(text=username),
-            ),
-        ]
+            )
+        )
 
-        for index, (label, selector) in enumerate(self._get_fields(p["id"])):
+        for index, (label, selector) in enumerate(fields):
             actions.append(
                 Action(
                     id=f"copy-field-{index}",
@@ -167,13 +177,32 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         )
 
     def _get_fields(self, rbw_id):
+        """Return (has_totp, fields) for an entry, see `_has_totp` and `_scan_fields`.
+
+        If the entry cannot be read, the auth code action is kept (rbw reports the
+        error when it is used) and no extra fields are offered.
+        """
         if rbw_id not in self._field_cache:
             try:
-                self._field_cache[rbw_id] = self._scan_fields(self._get_raw_entry(rbw_id))
+                entry = self._get_raw_entry(rbw_id)
             except (CalledProcessError, OSError, ValueError) as err:
                 warning(f"Could not scan the fields of Bitwarden entry {rbw_id}: {err}")
-                return []
+                return True, []
+            self._field_cache[rbw_id] = (self._has_totp(entry), self._scan_fields(entry))
         return self._field_cache[rbw_id]
+
+    @staticmethod
+    def _has_totp(entry):
+        """Whether an entry (`rbw get --raw` output) has a TOTP secret to make codes from.
+
+        >>> Plugin._has_totp({"data": {"totp": "otpauth://totp/x?secret=ABC"}})
+        True
+        >>> [Plugin._has_totp(e) for e in [{"data": {"totp": None}}, {"data": {"totp": ""}},
+        ...                                {"data": {"number": "1"}}, {"data": None}, {}]]
+        [False, False, False, False, False]
+        """
+        data = entry.get("data")
+        return isinstance(data, dict) and bool(data.get("totp"))
 
     @staticmethod
     def _scan_fields(entry):
